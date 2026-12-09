@@ -25,6 +25,19 @@ export interface ActivitySegment {
   distance?: number;
   activityType?: string;
   confidence?: string;
+  waypointPath?: {
+    waypoints?: Array<{
+      latE7?: number;
+      lngE7?: number;
+    }>;
+  };
+  simplifiedRawPath?: {
+    points?: Array<{
+      latE7?: number;
+      lngE7?: number;
+      timestamp?: string;
+    }>;
+  };
 }
 
 export interface TimelineObject {
@@ -36,8 +49,22 @@ export interface TimelineData {
   timelineObjects: TimelineObject[];
 }
 
+export type LocationKind = 'visit' | 'transit';
+
 export interface VisitedLocation {
   lat: number;
   lng: number;
   timestamp: string;
+  kind: LocationKind;
+}
+
+export interface MovementSegment {
+  from: { lat: number; lng: number };
+  to: { lat: number; lng: number };
+  timestamp: string;
+}
+
+export interface ParsedTimeline {
+  locations: VisitedLocation[];
+  movementSegments: MovementSegment[];
 }

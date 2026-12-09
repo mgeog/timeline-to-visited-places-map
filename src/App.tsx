@@ -15,7 +15,6 @@ import {
 } from './utils/countryMatcher';
 import type { MunicipalityGeoJSON, VisitedMunicipality } from './utils/municipalityMatcher';
 import type { CountryGeoJSON, VisitedCountry } from './utils/countryMatcher';
-import type { VisitedLocation } from './types/timeline';
 
 type DisplayMode = 'auto' | 'manual' | 'combined';
 type ViewMode = 'japan' | 'world';
@@ -38,6 +37,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [displayMode, setDisplayMode] = useState<DisplayMode>('auto');
   const [viewMode, setViewMode] = useState<ViewMode>('japan');
+  const [showPassed, setShowPassed] = useState(true);
   const [manuallyVisited, setManuallyVisited] = useState<Set<string>>(new Set());
   const [manuallyVisitedCountries, setManuallyVisitedCountries] = useState<Set<string>>(new Set());
   const [showStatistics, setShowStatistics] = useState(true);
@@ -122,9 +122,9 @@ function App() {
     try {
       // JSONファイルの解析
       setProcessingProgress({ current: 0, total: 1, stage: 'ファイルを解析中...' });
-      const locations: VisitedLocation[] = await parseTimelineFiles(files);
+      const { locations, movementSegments } = await parseTimelineFiles(files);
 
-      if (locations.length === 0) {
+      if (locations.length === 0 && movementSegments.length === 0) {
         setError('有効な位置情報が見つかりませんでした');
         setIsProcessing(false);
         setProcessingProgress(null);
@@ -136,27 +136,31 @@ function App() {
       let visitedMunicipalitiesData: Record<string, VisitedMunicipality> = {};
       let visitedCountriesData: Record<string, VisitedCountry> = {};
 
-      // 市区町村の解析（日本）
+      // 市区町村の解析（日本：滞在ポイント＋移動ライン通過判定）
       if (municipalityData) {
-        setProcessingProgress({ current: 0, total: locations.length, stage: '日本の市区町村を解析中...' });
+        const totalWork = locations.length + movementSegments.length;
+        setProcessingProgress({ current: 0, total: totalWork, stage: '日本の市区町村を解析中（滞在＋移動ライン通過）...' });
         visitedMunicipalitiesData = await analyzeVisitedMunicipalitiesAsync(
           locations,
+          movementSegments,
           municipalityData,
           (current, total) => {
-            setProcessingProgress({ current, total, stage: '日本の市区町村を解析中...' });
+            setProcessingProgress({ current, total, stage: '日本の市区町村を解析中（滞在＋移動ライン通過）...' });
           }
         );
         setVisitedMunicipalities(visitedMunicipalitiesData);
       }
 
-      // 国の解析（世界）
+      // 国の解析（世界：滞在ポイント＋移動ライン通過判定）
       if (countryData) {
-        setProcessingProgress({ current: 0, total: locations.length, stage: '世界の国を解析中...' });
+        const totalWork = locations.length + movementSegments.length;
+        setProcessingProgress({ current: 0, total: totalWork, stage: '世界の国を解析中（滞在＋移動ライン通過）...' });
         visitedCountriesData = await analyzeVisitedCountriesAsync(
           locations,
+          movementSegments,
           countryData,
           (current, total) => {
-            setProcessingProgress({ current, total, stage: '世界の国を解析中...' });
+            setProcessingProgress({ current, total, stage: '世界の国を解析中（滞在＋移動ライン通過）...' });
           }
         );
         setVisitedCountries(visitedCountriesData);
@@ -347,6 +351,7 @@ function App() {
         <Statistics
           visitedMunicipalities={visitedMunicipalities}
           totalLocations={totalLocations}
+          showPassed={showPassed}
         />
       )}
 
@@ -397,6 +402,17 @@ function App() {
             </button>
           </div>
           <button
+            onClick={() => setShowPassed(!showPassed)}
+            className="btn-secondary"
+            style={{
+              backgroundColor: showPassed ? '#ff9800' : '#fff',
+              color: showPassed ? '#fff' : '#ef6c00',
+              borderColor: '#ef6c00',
+            }}
+          >
+            {showPassed ? '通過を表示中' : '通過を非表示'}
+          </button>
+          <button
             onClick={() => setShowStatistics(!showStatistics)}
             className="btn-secondary"
           >
@@ -437,6 +453,7 @@ function App() {
             visitedMunicipalities={visitedMunicipalities}
             visitedCountries={visitedCountries}
             displayMode={displayMode}
+            showPassed={showPassed}
             manuallyVisited={manuallyVisited}
             manuallyVisitedCountries={manuallyVisitedCountries}
             onMunicipalityClick={handleMunicipalityClick}
@@ -448,6 +465,7 @@ function App() {
               marginTop: '16px',
               display: 'flex',
               alignItems: 'center',
+              flexWrap: 'wrap',
               gap: '16px',
               fontSize: '14px',
               color: '#666',
@@ -462,7 +480,18 @@ function App() {
                   border: '1px solid #c62828',
                 }}
               />
-              <span>訪問済み</span>
+              <span>訪問済み（滞在）</span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div
+                style={{
+                  width: '24px',
+                  height: '24px',
+                  backgroundColor: '#ff9800',
+                  border: '1px solid #ef6c00',
+                }}
+              />
+              <span>通過のみ（移動ライン）</span>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <div
@@ -476,10 +505,10 @@ function App() {
               <span>未訪問</span>
             </div>
             <span style={{ marginLeft: 'auto' }}>
-              {viewMode === 'japan' && displayMode === 'auto' && '※ 訪問回数が多いほど濃い色で表示されます（市町村レベル）'}
+              {viewMode === 'japan' && displayMode === 'auto' && '※ 赤=滞在、オレンジ=移動ライン通過（回数が多いほど濃く表示）'}
               {viewMode === 'japan' && displayMode === 'manual' && '※ クリックで市町村を塗りつぶし切り替え'}
               {viewMode === 'japan' && displayMode === 'combined' && '※ Timeline + クリックで市町村を追加塗りつぶし'}
-              {viewMode === 'world' && displayMode === 'auto' && '※ 訪問回数が多いほど濃い色で表示されます（国レベル）'}
+              {viewMode === 'world' && displayMode === 'auto' && '※ 赤=滞在、オレンジ=移動ライン通過（国レベル）'}
               {viewMode === 'world' && displayMode === 'manual' && '※ クリックで国を塗りつぶし切り替え'}
               {viewMode === 'world' && displayMode === 'combined' && '※ Timeline + クリックで国を追加塗りつぶし'}
             </span>

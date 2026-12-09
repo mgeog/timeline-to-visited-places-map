@@ -1,8 +1,16 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import type { MunicipalityGeoJSON, VisitedMunicipality } from '../utils/municipalityMatcher';
-import type { CountryGeoJSON, VisitedCountry } from '../utils/countryMatcher';
+import {
+  getMunicipalityStatus,
+  type MunicipalityGeoJSON,
+  type VisitedMunicipality,
+} from '../utils/municipalityMatcher';
+import {
+  getCountryStatus,
+  type CountryGeoJSON,
+  type VisitedCountry,
+} from '../utils/countryMatcher';
 
 type DisplayMode = 'auto' | 'manual' | 'combined';
 type ViewMode = 'japan' | 'world';
@@ -14,6 +22,7 @@ interface MapProps {
   visitedMunicipalities: Record<string, VisitedMunicipality>;
   visitedCountries: Record<string, VisitedCountry>;
   displayMode: DisplayMode;
+  showPassed: boolean;
   manuallyVisited: Set<string>;
   manuallyVisitedCountries: Set<string>;
   onMunicipalityClick?: (code: string) => void;
@@ -30,7 +39,7 @@ function escapeHtml(value: unknown): string {
   })[character] as string);
 }
 
-function safeVisitCount(value: unknown): number {
+function safeCount(value: unknown): number {
   const count = Number(value);
   return Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0;
 }
@@ -42,17 +51,17 @@ export default function Map({
   visitedMunicipalities,
   visitedCountries,
   displayMode,
+  showPassed,
   manuallyVisited,
   manuallyVisitedCountries,
   onMunicipalityClick,
-  onCountryClick
+  onCountryClick,
 }: MapProps) {
   const mapRef = useRef<L.Map | null>(null);
   const geoJsonLayerRef = useRef<L.GeoJSON | null>(null);
 
   useEffect(() => {
     if (!mapRef.current) {
-      // 初期表示: 日本モードなら日本中心、世界モードなら世界中心
       const initialView: [number, number] = viewMode === 'japan' ? [36.5, 138] : [20, 0];
       const initialZoom = viewMode === 'japan' ? 5 : 2;
       const map = L.map('map').setView(initialView, initialZoom);
@@ -64,7 +73,6 @@ export default function Map({
 
       mapRef.current = map;
     } else {
-      // viewModeが変わったら地図の中心を変更
       const newView: [number, number] = viewMode === 'japan' ? [36.5, 138] : [20, 0];
       const newZoom = viewMode === 'japan' ? 5 : 2;
       mapRef.current.setView(newView, newZoom);
@@ -83,7 +91,6 @@ export default function Map({
       return;
     }
 
-    // viewModeに応じて適切なデータを選択
     const geoData = viewMode === 'japan' ? municipalityData : countryData;
     if (!geoData) {
       return;
@@ -104,10 +111,10 @@ export default function Map({
           };
         }
 
-        // 日本モードと世界モードで異なるコードを使用
-        const code = viewMode === 'japan'
-          ? feature.properties.N03_007
-          : feature.properties.ISO_A3;
+        const code =
+          viewMode === 'japan'
+            ? feature.properties.N03_007
+            : feature.properties.ISO_A3;
 
         if (!code) {
           return {
@@ -118,92 +125,79 @@ export default function Map({
           };
         }
 
-        // 表示モードに応じた訪問判定
-        let isVisited = false;
-        let visitCount = 0;
-        let fillColor = '#f44336'; // デフォルトは赤色
+        const record =
+          viewMode === 'japan'
+            ? visitedMunicipalities[code]
+            : visitedCountries[code];
+        const status =
+          viewMode === 'japan'
+            ? getMunicipalityStatus(visitedMunicipalities[code])
+            : getCountryStatus(visitedCountries[code]);
+
+        const autoVisited = status === 'visited';
+        const autoPassed = status === 'passed' && showPassed;
+        const autoActive = autoVisited || autoPassed;
+        const manualVisited =
+          viewMode === 'japan'
+            ? manuallyVisited.has(code)
+            : manuallyVisitedCountries.has(code);
+
+        let isColored = false;
+        let fillColor = '#f44336'; // 滞在: 赤
         let borderColor = '#c62828';
+        let intensityCount = 0;
+        let isPassedStyle = false;
 
-        if (viewMode === 'japan') {
-          const autoVisited = code in visitedMunicipalities;
-          const manualVisited = manuallyVisited.has(code);
-
-          if (displayMode === 'auto') {
-            isVisited = autoVisited;
-            visitCount = visitedMunicipalities[code]?.visitCount || 0;
-          } else if (displayMode === 'manual') {
-            isVisited = manualVisited;
-            visitCount = 0;
-            // 手動モード: 自動にない場所は赤色（追加+）、自動にある場所は青色（除外-）
-            if (manualVisited && !autoVisited) {
-              fillColor = '#f44336'; // 赤色（追加）
-              borderColor = '#c62828';
-            } else if (manualVisited && autoVisited) {
-              fillColor = '#2196F3'; // 青色（除外）
-              borderColor = '#1976d2';
-            }
-          } else if (displayMode === 'combined') {
-            // 自動+手動モード: 手動で除外指示された地点は非表示
-            if (autoVisited && manualVisited) {
-              // 自動にあるが手動で除外指示 → 非表示
-              isVisited = false;
-            } else if (autoVisited && !manualVisited) {
-              // 自動データのみ → 表示
-              isVisited = true;
-              visitCount = visitedMunicipalities[code]?.visitCount || 0;
-            } else if (!autoVisited && manualVisited) {
-              // 手動で追加 → 赤色で表示
-              isVisited = true;
-              fillColor = '#f44336';
-              borderColor = '#c62828';
-              visitCount = 0;
-            }
+        if (displayMode === 'auto') {
+          if (autoVisited) {
+            isColored = true;
+            intensityCount = safeCount(record?.visitCount);
+          } else if (autoPassed) {
+            isColored = true;
+            isPassedStyle = true;
+            fillColor = '#ff9800'; // 通過のみ: オレンジ
+            borderColor = '#ef6c00';
+            intensityCount = safeCount(record?.transitCount);
           }
-        } else {
-          // 世界モード
-          const autoVisited = code in visitedCountries;
-          const manualVisited = manuallyVisitedCountries.has(code);
-
-          if (displayMode === 'auto') {
-            isVisited = autoVisited;
-            visitCount = visitedCountries[code]?.visitCount || 0;
-          } else if (displayMode === 'manual') {
-            isVisited = manualVisited;
-            visitCount = 0;
-            // 手動モード: 自動にない場所は赤色（追加+）、自動にある場所は青色（除外-）
-            if (manualVisited && !autoVisited) {
-              fillColor = '#f44336'; // 赤色（追加）
-              borderColor = '#c62828';
-            } else if (manualVisited && autoVisited) {
-              fillColor = '#2196F3'; // 青色（除外）
-              borderColor = '#1976d2';
-            }
-          } else if (displayMode === 'combined') {
-            // 自動+手動モード: 手動で除外指示された地点は非表示
-            if (autoVisited && manualVisited) {
-              // 自動にあるが手動で除外指示 → 非表示
-              isVisited = false;
-            } else if (autoVisited && !manualVisited) {
-              // 自動データのみ → 表示
-              isVisited = true;
-              visitCount = visitedCountries[code]?.visitCount || 0;
-            } else if (!autoVisited && manualVisited) {
-              // 手動で追加 → 赤色で表示
-              isVisited = true;
-              fillColor = '#f44336';
-              borderColor = '#c62828';
-              visitCount = 0;
-            }
+        } else if (displayMode === 'manual') {
+          isColored = manualVisited;
+          if (manualVisited && !autoActive) {
+            fillColor = '#f44336'; // 追加
+            borderColor = '#c62828';
+          } else if (manualVisited && autoActive) {
+            fillColor = '#2196F3'; // 除外
+            borderColor = '#1976d2';
+          }
+        } else if (displayMode === 'combined') {
+          if (autoActive && manualVisited) {
+            // 自動にあるが手動で除外指示 → 非表示
+            isColored = false;
+          } else if (autoVisited && !manualVisited) {
+            isColored = true;
+            intensityCount = safeCount(record?.visitCount);
+          } else if (autoPassed && !manualVisited) {
+            isColored = true;
+            isPassedStyle = true;
+            fillColor = '#ff9800';
+            borderColor = '#ef6c00';
+            intensityCount = safeCount(record?.transitCount);
+          } else if (!autoActive && manualVisited) {
+            isColored = true;
+            fillColor = '#f44336';
+            borderColor = '#c62828';
           }
         }
 
-        if (isVisited) {
-          const opacity = displayMode === 'auto'
-            ? Math.min(0.3 + (visitCount / 100) * 0.5, 0.8)
-            : 0.6;
+        if (isColored) {
+          const opacity =
+            displayMode === 'auto' || (displayMode === 'combined' && autoActive && !manualVisited)
+              ? isPassedStyle
+                ? Math.min(0.35 + (intensityCount / 50) * 0.35, 0.7)
+                : Math.min(0.35 + (intensityCount / 100) * 0.45, 0.8)
+              : 0.6;
 
           return {
-            fillColor: fillColor,
+            fillColor,
             fillOpacity: opacity,
             color: borderColor,
             weight: viewMode === 'japan' ? 1.5 : 1,
@@ -220,122 +214,74 @@ export default function Map({
       onEachFeature: (feature, layer) => {
         if (!feature.properties) return;
 
-        if (viewMode === 'japan') {
-          // 日本モード: 市町村情報を表示
-          const { N03_001, N03_003, N03_004, N03_007 } = feature.properties;
-          const prefecture = N03_001 || '';
-          const city = N03_003 || '';
-          const ward = N03_004 || '';
-          const name = ward ? `${city} ${ward}` : city;
-          const code = N03_007;
+        const isJapan = viewMode === 'japan';
+        const code = isJapan ? feature.properties.N03_007 : feature.properties.ISO_A3;
+        if (!code) return;
 
-          if (!code) return;
+        const label = isJapan
+          ? (() => {
+              const prefecture = feature.properties.N03_001 || '';
+              const city = feature.properties.N03_003 || '';
+              const ward = feature.properties.N03_004 || '';
+              const name = [city, ward].filter(Boolean).join(' ');
+              return `${prefecture} ${name}`.trim();
+            })()
+          : feature.properties.NAME || '';
 
-          // 手動モードまたは自動+手動モードの場合はクリックで塗りつぶし切り替え
-          if ((displayMode === 'manual' || displayMode === 'combined') && onMunicipalityClick) {
-            layer.on('click', () => {
-              onMunicipalityClick(code);
-            });
-          }
-
-          // 訪問判定と表示内容
-          const autoVisited = visitedMunicipalities[code];
-          const visitCount = safeVisitCount(autoVisited?.visitCount);
-          const manualVisited = manuallyVisited.has(code);
-          const isVisited = displayMode === 'auto'
-            ? !!autoVisited
-            : displayMode === 'manual'
-            ? manualVisited
-            : (!!autoVisited || manualVisited);
-
-          let popupContent = `<div style="font-family: sans-serif;">
-            <strong>${escapeHtml(prefecture)} ${escapeHtml(name)}</strong>`;
-
-          if (isVisited) {
-            if (displayMode === 'auto' && autoVisited) {
-              popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${visitCount}回)</span>`;
-            } else if (displayMode === 'manual') {
-              if (manualVisited && !autoVisited) {
-                popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
-              } else if (manualVisited && autoVisited) {
-                popupContent += `<br><span style="color: #2196F3;">- 除外指示 (自動データあり)</span>`;
-              }
-            } else if (displayMode === 'combined') {
-              if (autoVisited && manualVisited) {
-                popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (Timeline: ${visitCount}回 + 手動追加)</span>`;
-              } else if (autoVisited) {
-                popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${visitCount}回)</span>`;
-              } else if (manualVisited) {
-                popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
-              }
-            }
-          } else {
-            popupContent += `<br><span style="color: #999;">未訪問</span>`;
-          }
-
-          if (displayMode === 'manual' || displayMode === 'combined') {
-            popupContent += `<br><span style="color: #666; font-size: 12px;">クリックで切り替え</span>`;
-          }
-
-          popupContent += `</div>`;
-          layer.bindPopup(popupContent);
-        } else {
-          // 世界モード: 国情報を表示
-          const { NAME, ISO_A3 } = feature.properties;
-          const name = NAME || '';
-          const code = ISO_A3;
-
-          if (!code) return;
-
-          // 手動モードまたは自動+手動モードの場合はクリックで塗りつぶし切り替え
-          if ((displayMode === 'manual' || displayMode === 'combined') && onCountryClick) {
-            layer.on('click', () => {
-              onCountryClick(code);
-            });
-          }
-
-          // 訪問判定と表示内容
-          const autoVisited = visitedCountries[code];
-          const visitCount = safeVisitCount(autoVisited?.visitCount);
-          const manualVisited = manuallyVisitedCountries.has(code);
-          const isVisited = displayMode === 'auto'
-            ? !!autoVisited
-            : displayMode === 'manual'
-            ? manualVisited
-            : (!!autoVisited || manualVisited);
-
-          let popupContent = `<div style="font-family: sans-serif;">
-            <strong>${escapeHtml(name)}</strong>`;
-
-          if (isVisited) {
-            if (displayMode === 'auto' && autoVisited) {
-              popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${visitCount}回)</span>`;
-            } else if (displayMode === 'manual') {
-              if (manualVisited && !autoVisited) {
-                popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
-              } else if (manualVisited && autoVisited) {
-                popupContent += `<br><span style="color: #2196F3;">- 除外指示 (自動データあり)</span>`;
-              }
-            } else if (displayMode === 'combined') {
-              if (autoVisited && manualVisited) {
-                popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (Timeline: ${visitCount}回 + 手動追加)</span>`;
-              } else if (autoVisited) {
-                popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${visitCount}回)</span>`;
-              } else if (manualVisited) {
-                popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
-              }
-            }
-          } else {
-            popupContent += `<br><span style="color: #999;">未訪問</span>`;
-          }
-
-          if (displayMode === 'manual' || displayMode === 'combined') {
-            popupContent += `<br><span style="color: #666; font-size: 12px;">クリックで切り替え</span>`;
-          }
-
-          popupContent += `</div>`;
-          layer.bindPopup(popupContent);
+        const onClick = isJapan ? onMunicipalityClick : onCountryClick;
+        if ((displayMode === 'manual' || displayMode === 'combined') && onClick) {
+          layer.on('click', () => {
+            onClick(code);
+          });
         }
+
+        const record = isJapan ? visitedMunicipalities[code] : visitedCountries[code];
+        const status = isJapan
+          ? getMunicipalityStatus(visitedMunicipalities[code])
+          : getCountryStatus(visitedCountries[code]);
+
+        const visitCount = safeCount(record?.visitCount);
+        const transitCount = safeCount(record?.transitCount);
+        const autoVisited = status === 'visited';
+        const autoPassed = status === 'passed' && showPassed;
+        const autoActive = autoVisited || autoPassed;
+        const manualVisited = isJapan
+          ? manuallyVisited.has(code)
+          : manuallyVisitedCountries.has(code);
+
+        let popupContent = `<div style="font-family: sans-serif;">
+          <strong>${escapeHtml(label)}</strong>`;
+
+        if (displayMode === 'manual') {
+          if (manualVisited && !autoActive) {
+            popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
+          } else if (manualVisited && autoActive) {
+            popupContent += `<br><span style="color: #2196F3;">- 除外指示 (自動データあり)</span>`;
+          } else {
+            popupContent += `<br><span style="color: #999;">未訪問</span>`;
+          }
+        } else if (displayMode === 'combined' && autoActive && manualVisited) {
+          popupContent += `<br><span style="color: #2196F3;">- 手動除外済み</span>`;
+        } else if (autoVisited) {
+          const detail =
+            transitCount > 0
+              ? `滞在 ${visitCount}回 / 通過 ${transitCount}回`
+              : `滞在 ${visitCount}回`;
+          popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${detail})</span>`;
+        } else if (autoPassed) {
+          popupContent += `<br><span style="color: #ef6c00;">→ 通過済み (通過 ${transitCount}回)</span>`;
+        } else if (displayMode === 'combined' && manualVisited) {
+          popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
+        } else {
+          popupContent += `<br><span style="color: #999;">未訪問</span>`;
+        }
+
+        if (displayMode === 'manual' || displayMode === 'combined') {
+          popupContent += `<br><span style="color: #666; font-size: 12px;">クリックで切り替え</span>`;
+        }
+
+        popupContent += `</div>`;
+        layer.bindPopup(popupContent);
       },
     }).addTo(mapRef.current);
 
@@ -347,10 +293,11 @@ export default function Map({
     visitedMunicipalities,
     visitedCountries,
     displayMode,
+    showPassed,
     manuallyVisited,
     manuallyVisitedCountries,
     onMunicipalityClick,
-    onCountryClick
+    onCountryClick,
   ]);
 
   return (
