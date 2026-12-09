@@ -11,6 +11,7 @@ import {
   type CountryGeoJSON,
   type VisitedCountry,
 } from '../utils/countryMatcher';
+import type { ManualEditType } from '../types/timeline';
 
 type DisplayMode = 'auto' | 'manual' | 'combined';
 type ViewMode = 'japan' | 'world';
@@ -23,8 +24,8 @@ interface MapProps {
   visitedCountries: Record<string, VisitedCountry>;
   displayMode: DisplayMode;
   showPassed: boolean;
-  manuallyVisited: Set<string>;
-  manuallyVisitedCountries: Set<string>;
+  manuallyVisited: Record<string, ManualEditType>;
+  manuallyVisitedCountries: Record<string, ManualEditType>;
   onMunicipalityClick?: (code: string) => void;
   onCountryClick?: (code: string) => void;
 }
@@ -129,73 +130,74 @@ export default function Map({
           viewMode === 'japan'
             ? visitedMunicipalities[code]
             : visitedCountries[code];
-        const status =
+        const autoStatus =
           viewMode === 'japan'
             ? getMunicipalityStatus(visitedMunicipalities[code])
             : getCountryStatus(visitedCountries[code]);
 
-        const autoVisited = status === 'visited';
-        const autoPassed = status === 'passed' && showPassed;
-        const autoActive = autoVisited || autoPassed;
-        const manualVisited =
+        const manualStatus =
           viewMode === 'japan'
-            ? manuallyVisited.has(code)
-            : manuallyVisitedCountries.has(code);
+            ? manuallyVisited[code]
+            : manuallyVisitedCountries[code];
 
         let isColored = false;
         let fillColor = '#f44336'; // 滞在: 赤
         let borderColor = '#c62828';
-        let intensityCount = 0;
-        let isPassedStyle = false;
+        let opacity = 0.6;
 
         if (displayMode === 'auto') {
-          if (autoVisited) {
+          if (autoStatus === 'visited') {
             isColored = true;
-            intensityCount = safeCount(record?.visitCount);
-          } else if (autoPassed) {
+            opacity = Math.min(0.35 + (safeCount(record?.visitCount) / 100) * 0.45, 0.8);
+          } else if (autoStatus === 'passed' && showPassed) {
             isColored = true;
-            isPassedStyle = true;
-            fillColor = '#ff9800'; // 通過のみ: オレンジ
-            borderColor = '#ef6c00';
-            intensityCount = safeCount(record?.transitCount);
-          }
-        } else if (displayMode === 'manual') {
-          isColored = manualVisited;
-          if (manualVisited && !autoActive) {
-            fillColor = '#f44336'; // 追加
-            borderColor = '#c62828';
-          } else if (manualVisited && autoActive) {
-            fillColor = '#2196F3'; // 除外
-            borderColor = '#1976d2';
-          }
-        } else if (displayMode === 'combined') {
-          if (autoActive && manualVisited) {
-            // 自動にあるが手動で除外指示 → 非表示
-            isColored = false;
-          } else if (autoVisited && !manualVisited) {
-            isColored = true;
-            intensityCount = safeCount(record?.visitCount);
-          } else if (autoPassed && !manualVisited) {
-            isColored = true;
-            isPassedStyle = true;
             fillColor = '#ff9800';
             borderColor = '#ef6c00';
-            intensityCount = safeCount(record?.transitCount);
-          } else if (!autoActive && manualVisited) {
+            opacity = Math.min(0.35 + (safeCount(record?.transitCount) / 50) * 0.35, 0.7);
+          }
+        } else if (displayMode === 'manual') {
+          if (manualStatus === 'visited') {
             isColored = true;
             fillColor = '#f44336';
             borderColor = '#c62828';
+            opacity = 0.65;
+          } else if (manualStatus === 'passed' && showPassed) {
+            isColored = true;
+            fillColor = '#ff9800';
+            borderColor = '#ef6c00';
+            opacity = 0.6;
+          } else if (manualStatus === 'excluded') {
+            isColored = true;
+            fillColor = '#2196F3';
+            borderColor = '#1976d2';
+            opacity = 0.6;
+          }
+        } else if (displayMode === 'combined') {
+          if (manualStatus === 'excluded') {
+            isColored = false;
+          } else if (manualStatus === 'visited') {
+            isColored = true;
+            fillColor = '#f44336';
+            borderColor = '#c62828';
+            opacity = autoStatus === 'visited'
+              ? Math.min(0.35 + (safeCount(record?.visitCount) / 100) * 0.45, 0.8)
+              : 0.65;
+          } else if (autoStatus === 'visited') {
+            isColored = true;
+            fillColor = '#f44336';
+            borderColor = '#c62828';
+            opacity = Math.min(0.35 + (safeCount(record?.visitCount) / 100) * 0.45, 0.8);
+          } else if ((manualStatus === 'passed' || autoStatus === 'passed') && showPassed) {
+            isColored = true;
+            fillColor = '#ff9800';
+            borderColor = '#ef6c00';
+            opacity = autoStatus === 'passed'
+              ? Math.min(0.35 + (safeCount(record?.transitCount) / 50) * 0.35, 0.7)
+              : 0.6;
           }
         }
 
         if (isColored) {
-          const opacity =
-            displayMode === 'auto' || (displayMode === 'combined' && autoActive && !manualVisited)
-              ? isPassedStyle
-                ? Math.min(0.35 + (intensityCount / 50) * 0.35, 0.7)
-                : Math.min(0.35 + (intensityCount / 100) * 0.45, 0.8)
-              : 0.6;
-
           return {
             fillColor,
             fillOpacity: opacity,
@@ -236,48 +238,64 @@ export default function Map({
         }
 
         const record = isJapan ? visitedMunicipalities[code] : visitedCountries[code];
-        const status = isJapan
+        const autoStatus = isJapan
           ? getMunicipalityStatus(visitedMunicipalities[code])
           : getCountryStatus(visitedCountries[code]);
+        const manualStatus = isJapan
+          ? manuallyVisited[code]
+          : manuallyVisitedCountries[code];
 
         const visitCount = safeCount(record?.visitCount);
         const transitCount = safeCount(record?.transitCount);
-        const autoVisited = status === 'visited';
-        const autoPassed = status === 'passed' && showPassed;
-        const autoActive = autoVisited || autoPassed;
-        const manualVisited = isJapan
-          ? manuallyVisited.has(code)
-          : manuallyVisitedCountries.has(code);
 
         let popupContent = `<div style="font-family: sans-serif;">
           <strong>${escapeHtml(label)}</strong>`;
 
         if (displayMode === 'manual') {
-          if (manualVisited && !autoActive) {
-            popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
-          } else if (manualVisited && autoActive) {
-            popupContent += `<br><span style="color: #2196F3;">- 除外指示 (自動データあり)</span>`;
+          if (manualStatus === 'visited') {
+            popupContent += `<br><span style="color: #f44336;">+ 手動追加 (滞在)</span>`;
+          } else if (manualStatus === 'passed') {
+            popupContent += `<br><span style="color: #ef6c00;">+ 手動追加 (通過)</span>`;
+          } else if (manualStatus === 'excluded') {
+            popupContent += `<br><span style="color: #2196F3;">- 手動除外</span>`;
           } else {
-            popupContent += `<br><span style="color: #999;">未訪問</span>`;
+            popupContent += `<br><span style="color: #999;">未登録</span>`;
           }
-        } else if (displayMode === 'combined' && autoActive && manualVisited) {
+        } else if (displayMode === 'combined' && manualStatus === 'excluded') {
           popupContent += `<br><span style="color: #2196F3;">- 手動除外済み</span>`;
-        } else if (autoVisited) {
-          const detail =
-            transitCount > 0
-              ? `滞在 ${visitCount}回 / 通過 ${transitCount}回`
-              : `滞在 ${visitCount}回`;
-          popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${detail})</span>`;
-        } else if (autoPassed) {
-          popupContent += `<br><span style="color: #ef6c00;">→ 通過済み (通過 ${transitCount}回)</span>`;
-        } else if (displayMode === 'combined' && manualVisited) {
-          popupContent += `<br><span style="color: #f44336;">+ 追加 (手動)</span>`;
+        } else if (
+          autoStatus === 'visited' ||
+          (displayMode === 'combined' && manualStatus === 'visited')
+        ) {
+          const parts: string[] = [];
+          if (autoStatus === 'visited') {
+            parts.push(`滞在 ${visitCount}回`);
+          }
+          if (transitCount > 0) {
+            parts.push(`通過 ${transitCount}回`);
+          }
+          if (displayMode === 'combined' && manualStatus === 'visited') {
+            parts.push('手動滞在');
+          }
+          popupContent += `<br><span style="color: #f44336;">✓ 訪問済み (${parts.join(' / ')})</span>`;
+        } else if (
+          showPassed &&
+          (autoStatus === 'passed' || (displayMode === 'combined' && manualStatus === 'passed'))
+        ) {
+          const parts: string[] = [];
+          if (autoStatus === 'passed') {
+            parts.push(`通過 ${transitCount}回`);
+          }
+          if (displayMode === 'combined' && manualStatus === 'passed') {
+            parts.push('手動通過');
+          }
+          popupContent += `<br><span style="color: #ef6c00;">→ 通過済み (${parts.join(' / ')})</span>`;
         } else {
           popupContent += `<br><span style="color: #999;">未訪問</span>`;
         }
 
         if (displayMode === 'manual' || displayMode === 'combined') {
-          popupContent += `<br><span style="color: #666; font-size: 12px;">クリックで切り替え</span>`;
+          popupContent += `<br><span style="color: #666; font-size: 12px;">クリックで手動ステータスを変更</span>`;
         }
 
         popupContent += `</div>`;

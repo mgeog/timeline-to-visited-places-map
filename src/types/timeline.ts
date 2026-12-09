@@ -68,3 +68,13 @@ export interface ParsedTimeline {
   locations: VisitedLocation[];
   movementSegments: MovementSegment[];
 }
+
+export type ManualEditType = 'visited' | 'passed' | 'excluded';
+
+export interface ManualBackupData {
+  format: 'timeline-municipality-mapper-manual-v1';
+  exportedAt: string;
+  note: string;
+  manualMunicipalities: Record<string, ManualEditType>;
+  manualCountries: Record<string, ManualEditType>;
+}
